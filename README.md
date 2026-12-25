@@ -14,7 +14,7 @@ Copy-Item .env.example .env
 python app.py
 ```
 
-Open `http://127.0.0.1:5055`. Add `GEMINI_API_KEY` or `GROQ_API_KEY` to `.env` to enable a hosted model. Never commit `.env` or API keys.
+Open `http://127.0.0.1:5055`. Add `GEMINI_API_KEY` or `GROQ_API_KEY` to `.env` to enable a hosted model. `LLM_PROVIDER=auto` prefers Gemini; set it to `groq` or `gemini` to select a provider explicitly. Never commit `.env` or API keys.
 
 ## Deploy and keep it updated
 

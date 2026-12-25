@@ -21,9 +21,14 @@ class LLMClient:
         self.gemini_embed_model = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001").strip()
 
         self.groq_key = os.getenv("GROQ_API_KEY", "").strip()
-        self.groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+        self.groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 
-        if self.gemini_key:
+        requested_provider = os.getenv("LLM_PROVIDER", "auto").strip().lower()
+        if requested_provider == "groq" and self.groq_key:
+            self.provider = "groq"
+        elif requested_provider == "gemini" and self.gemini_key:
+            self.provider = "gemini"
+        elif self.gemini_key:
             self.provider = "gemini"
         elif self.groq_key:
             self.provider = "groq"
