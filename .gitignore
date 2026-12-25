@@ -1,0 +1,11 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+library.json
+sample_docs/*
+!sample_docs/.gitkeep
+.pytest_cache/
+.mypy_cache/
+
