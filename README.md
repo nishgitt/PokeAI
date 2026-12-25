@@ -1,6 +1,6 @@
 # PokeAI
 
-PokeAI is a Flask workspace with Snorlax for document-grounded RAG, Mew for voice-first chat, and selectable visual themes. It supports Gemini and Groq API keys, with a local offline mode when no key is configured.
+PokeAI is a Flask workspace with Snorlax for document-grounded RAG, Mew for general voice-first chat, and selectable visual themes. It supports Gemini and Groq API keys. Mew never queries the knowledge base; full general chat requires one of those model API keys.
 
 ## Run locally
 
@@ -20,7 +20,7 @@ Open `http://127.0.0.1:5055`. Add `GEMINI_API_KEY` or `GROQ_API_KEY` to `.env` t
 
 The root `render.yaml` defines a Render web service. To create it, open Render, choose **New > Blueprint**, connect `nishgitt/PokeAI`, and deploy the Blueprint from the `main` branch. Render builds with `requirements.txt`, runs Gunicorn, and checks `/api/status` for health. `autoDeployTrigger: commit` redeploys the linked service after each commit pushed to the linked branch.
 
-Configure `GEMINI_API_KEY` or `GROQ_API_KEY` as a secret environment variable in the Render service settings. The app can still start without either key and use offline mode.
+Configure `GEMINI_API_KEY` or `GROQ_API_KEY` as a secret environment variable in the Render service settings. The app can start without either key in offline mode; Snorlax can still answer from documents, while Mew displays a setup message for general chat.
 
 By default, uploaded documents and collection metadata are stored alongside the app. Set `POKEAI_DATA_DIR` to a persistent mounted directory in the host settings to keep them across redeploys. For example, mount a persistent disk at `/var/data` and set `POKEAI_DATA_DIR=/var/data`. The app creates its `sample_docs` directory there automatically. Persistent disks may require a paid hosting plan; the Blueprint leaves one out so the initial service stays on the free plan.
 

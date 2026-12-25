@@ -254,7 +254,7 @@ dialog p{margin:0 0 15px;color:var(--muted);font-size:13px}
 <div class="chat-panel mew-panel">
 <header class="chat-header mew-header"><div class="mew-identity"><img src="/static/mew.png" alt="Mew"><div><strong>Mew</strong><small><i class="dot" id="mewDot"></i><span id="mewStatus">Voice assistant</span></small></div></div><button class="plain" id="newMewChat">＋ New chat</button></header>
 <div class="messages" id="mewMessages" tabindex="0" role="log" aria-label="Mew conversation" aria-live="polite"></div>
-<div class="chat-composer mew-composer"><form class="composer" id="mewForm"><input id="mewQuestion" aria-label="Talk to Mew" placeholder="Talk or type to Mew…" autocomplete="off"><button class="icon-button mew-mic" id="mewMic" type="button" aria-label="Start voice input" aria-pressed="false" title="Push to talk">🎙</button><button class="icon-button send" type="submit" aria-label="Send to Mew">➤</button></form><div class="voice-controls"><label><input type="checkbox" id="mewSpeakReplies" checked> Speak replies</label><button type="button" class="plain" id="mewStopSpeech" disabled>Stop speaking</button><span id="mewVoiceStatus">Push to talk. Speech recognition may use your browser's service.</span></div><p class="disclaimer">Mew is a separate voice-first assistant. Snorlax handles document-grounded answers.</p></div>
+<div class="chat-composer mew-composer"><form class="composer" id="mewForm"><input id="mewQuestion" aria-label="Talk to Mew" placeholder="Talk or type to Mew…" autocomplete="off"><button class="icon-button mew-mic" id="mewMic" type="button" aria-label="Start voice input" aria-pressed="false" title="Push to talk">🎙</button><button class="icon-button send" type="submit" aria-label="Send to Mew">➤</button></form><div class="voice-controls"><label><input type="checkbox" id="mewSpeakReplies" checked> Speak replies</label><button type="button" class="plain" id="mewStopSpeech" disabled>Stop speaking</button><span id="mewVoiceStatus">Push to talk. Speech recognition may use your browser's service.</span></div><p class="disclaimer">Mew is a general chatbot with voice input and spoken replies. It doesn’t search your knowledge base.</p></div>
 </div>
 </section>
 <section class="view panel settings-view" id="settingsView" hidden>
@@ -443,7 +443,7 @@ async function loadStatus(){
     renderDocs(data.sources);
     el("connection").textContent="RAG connected";
     el("chatStatus").textContent=data.llm_provider==="offline"?"Local RAG · offline model":"RAG active · "+data.llm_provider;
-    el("mewStatus").textContent=data.llm_provider==="offline"?"Voice chat · offline document mode":"Voice chatbot · "+data.llm_provider;
+    el("mewStatus").textContent=data.llm_provider==="offline"?"General chatbot · API key needed":"General chatbot · "+data.llm_provider;
     el("runtime").textContent="Model: "+data.llm_provider+" · Vector backend: "+data.vector_backend;
   }catch(error){
     el("connection").textContent="Server unavailable";el("chatStatus").textContent="Connection unavailable";el("mewStatus").textContent="Connection unavailable";

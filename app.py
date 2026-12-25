@@ -164,16 +164,15 @@ def mew_chat():
 
     lowered = message.lower().strip(" .!?\t\n")
     if lowered in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}:
-        answer = "Hi, I’m Mew. I can help with questions about your indexed documents while chat-model access is offline."
+        answer = "Hi, I’m Mew, your general chatbot and voice assistant. Add a Gemini or Groq API key to enable full conversations."
         return jsonify({"assistant": "Mew", "answer": answer, "mode": "offline", "citations": [], "trace": []})
     if any(phrase in lowered for phrase in ("who are you", "what can you do", "introduce yourself")):
-        answer = "I’m Mew, your voice assistant. In offline mode I can answer from the documents in your knowledge base; add a chat-model API key for general conversation."
+        answer = "I’m Mew, a general chatbot with voice input and spoken replies. I don’t search your knowledge base. Add a Gemini or Groq API key to enable full chat."
         return jsonify({"assistant": "Mew", "answer": answer, "mode": "offline", "citations": [], "trace": []})
 
-    result = rag.ask(message)
-    result["assistant"] = "Mew"
-    result["mode"] = "offline"
-    return jsonify(result)
+    return jsonify({
+        "error": "Mew needs a Gemini or Groq API key for general chat. Add one in the server settings; Mew does not use the knowledge base.",
+    }), 503
 
 
 @app.route("/api/ask", methods=["POST"])
