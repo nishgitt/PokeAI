@@ -541,7 +541,7 @@ function renderChat(agent="snorlax"){
   const chat=getActiveChat(agent);
   const messages=el(isMew?"mewMessages":"messages");messages.innerHTML="";
   if(!chat||!chat.messages.length){
-    const intro=isMew?"Hi, I’m Mew. Hold the mic to dictate, or type a message. I can chat freely with a configured model and answer from your documents while offline.":"Hello! Ask Snorlax about your indexed documents.";
+    const intro=isMew?"Hi, I’m Mew. Hold the mic to dictate, or type a message. I’m your general chatbot and don’t search your documents. Add a Gemini or Groq API key for full chat.":"Hello! Ask Snorlax about your indexed documents.";
     const avatar=isMew?"/static/mew.png":"/static/snorlax.png";
     messages.innerHTML='<div class="message"><img src="'+avatar+'" alt="'+(isMew?"Mew":"Snorlax")+'"><div class="bubble">'+escapeHtml(intro)+'</div></div>';
     return;
