@@ -89,10 +89,15 @@ def status():
     return jsonify({
         "llm_provider": llm.provider,
         "llm_sources": {
-            "gemini": {"configured": bool(llm.gemini_key), "model": llm.gemini_model},
+            "gemini": {"configured": bool(llm.gemini_key), "model": llm.gemini_model, "embed_model": llm.gemini_embed_model},
             "groq": {"configured": bool(llm.groq_key), "model": llm.groq_model},
+            "openai": {"configured": bool(llm.openai_key), "model": llm.openai_model},
+            "ollama": {"configured": llm.ollama_enabled, "model": llm.ollama_model, "base_url": llm.ollama_url},
         },
         "vector_backend": retriever.vector_backend,
+        "chunk_size": retriever.chunk_size,
+        "chunk_overlap": retriever.chunk_overlap,
+        "embedding_mode": retriever.embedding_mode,
         "total_chunks": len(retriever.chunks),
         "sources": list_library_sources(),
         "collections": library["collections"],
@@ -140,7 +145,16 @@ def mew_chat():
     if not message:
         return jsonify({"error": "Say or type a message for Mew."}), 400
 
-    if llm.is_live:
+    settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+    provider_override = settings.get("provider") or None
+    model_override = settings.get("model") or None
+    ollama_url = settings.get("ollama_url") or None
+    custom_system = str(settings.get("system") or "").strip()
+    temperature = float(settings.get("temperature", 0.55))
+    temperature = max(0.0, min(temperature, 1.5))
+
+    can_run = llm.is_live or (provider_override not in (None, "", "auto", "offline") and llm.is_provider_ready(provider_override))
+    if can_run:
         history = data.get("history", [])
         lines = []
         if isinstance(history, list):
@@ -153,23 +167,27 @@ def mew_chat():
                     lines.append(f"{role}: {content}")
         context = "\n".join(lines)
         prompt = (f"Conversation so far:\n{context}\n\n" if context else "") + f"You: {message}\nMew:"
+        system_prompt = custom_system or "You are Mew, a warm, concise voice-first assistant. Speak naturally, keep most replies to a few clear sentences, and ask a brief follow-up when useful. Do not claim to have read documents unless the user says so."
         try:
             answer = llm.ask(
                 prompt,
-                system="You are Mew, a warm, concise voice-first assistant. Speak naturally, keep most replies to a few clear sentences, and ask a brief follow-up when useful. Do not claim to have read documents unless the user says so.",
-                temperature=0.55,
+                system=system_prompt,
+                temperature=temperature,
+                provider_override=provider_override,
+                model_override=model_override,
+                ollama_url=ollama_url,
             )
         except Exception as exc:
             err_type = type(exc).__name__
             err_msg = str(exc)
-            print(f"[ERROR] /api/mew provider={llm.provider} {err_type}: {err_msg}", flush=True)
+            print(f"[ERROR] /api/mew provider={provider_override or llm.provider} {err_type}: {err_msg}", flush=True)
             return jsonify({
-                "error": f"Mew could not reach the chat model ({llm.provider}): {err_type}: {err_msg}",
-                "provider": llm.provider,
+                "error": f"Mew could not reach the chat model ({provider_override or llm.provider}): {err_type}: {err_msg}",
+                "provider": provider_override or llm.provider,
                 "error_type": err_type,
                 "detail": err_msg,
             }), 502
-        return jsonify({"assistant": "Mew", "answer": answer, "mode": llm.provider, "citations": [], "trace": []})
+        return jsonify({"assistant": "Mew", "answer": answer, "mode": provider_override or llm.provider, "citations": [], "trace": []})
 
     lowered = message.lower().strip(" .!?\t\n")
     if lowered in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}:
@@ -190,12 +208,61 @@ def ask():
     question = str(data.get("question", "")).strip()
     top_k = int(data.get("top_k", 4))
     top_k = max(1, min(top_k, 8))
+    runtime_config = data.get("settings") if isinstance(data.get("settings"), dict) else None
 
     if not question:
         return jsonify({"error": "Please enter a question."}), 400
 
-    result = rag.ask(question, top_k=top_k)
-    return jsonify(result)
+    try:
+        result = rag.ask(question, top_k=top_k, runtime_config=runtime_config)
+        return jsonify(result)
+    except Exception as exc:
+        err_type = type(exc).__name__
+        err_msg = str(exc)
+        print(f"[ERROR] /api/ask {err_type}: {err_msg}", flush=True)
+        return jsonify({"error": f"{err_type}: {err_msg}"}), 502
+
+
+@app.route("/api/reindex", methods=["POST"])
+def reindex():
+    data = request.get_json(silent=True) or {}
+    chunk_size = data.get("chunk_size", retriever.chunk_size)
+    overlap = data.get("chunk_overlap", retriever.chunk_overlap)
+    embedding_mode = data.get("embedding_mode", retriever.embedding_mode)
+    total_chunks = retriever.index_directory(
+        DOCS_DIR,
+        chunk_size=chunk_size,
+        overlap=overlap,
+        embedding_mode=embedding_mode,
+    )
+    return jsonify({
+        "message": f"Re-indexed {total_chunks} chunks (size={retriever.chunk_size}, overlap={retriever.chunk_overlap}, vectors={retriever.vector_backend}).",
+        "total_chunks": total_chunks,
+        "vector_backend": retriever.vector_backend,
+        "chunk_size": retriever.chunk_size,
+        "chunk_overlap": retriever.chunk_overlap,
+        "embedding_mode": retriever.embedding_mode,
+        "sources": list_library_sources(),
+    })
+
+
+@app.route("/api/documents/clear", methods=["DELETE"])
+def clear_documents():
+    removed = 0
+    if DOCS_DIR.exists():
+        for path in list(DOCS_DIR.iterdir()):
+            if path.is_file() and path.suffix.lower() in ALLOWED_EXTENSIONS:
+                path.unlink(missing_ok=True)
+                removed += 1
+    library["documents"] = {}
+    save_library()
+    total_chunks = retriever.index_directory(DOCS_DIR)
+    return jsonify({
+        "message": f"Deleted {removed} document(s).",
+        "removed": removed,
+        "total_chunks": total_chunks,
+        "sources": list_library_sources(),
+    })
 
 
 @app.route("/api/upload", methods=["POST"])

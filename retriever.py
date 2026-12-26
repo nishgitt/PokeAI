@@ -84,16 +84,26 @@ class HybridRetriever:
         self.tfidf_matrix: np.ndarray | None = None
         self.remote_vectors: np.ndarray | None = None
         self.vector_backend: str = "local-tfidf"
+        self.chunk_size: int = 120
+        self.chunk_overlap: int = 25
+        self.embedding_mode: str = "auto"
 
-    def index_directory(self, docs_dir: Path) -> int:
+    def index_directory(self, docs_dir: Path, chunk_size: int | None = None, overlap: int | None = None, embedding_mode: str | None = None) -> int:
         """Load and index all supported files inside docs_dir."""
+        if chunk_size is not None:
+            self.chunk_size = max(50, min(int(chunk_size), 400))
+        if overlap is not None:
+            self.chunk_overlap = max(0, min(int(overlap), self.chunk_size // 2))
+        if embedding_mode in ("auto", "gemini", "local-tfidf"):
+            self.embedding_mode = embedding_mode
+
         all_chunks: list[Chunk] = []
         if docs_dir.exists():
             for path in sorted(docs_dir.iterdir()):
                 if path.is_file() and path.suffix.lower() in {".txt", ".md", ".pdf"}:
                     text = load_document_text(path)
                     if text.strip():
-                        all_chunks.extend(split_into_chunks(path.name, text))
+                        all_chunks.extend(split_into_chunks(path.name, text, chunk_size=self.chunk_size, overlap=self.chunk_overlap))
 
         self.chunks = all_chunks
         self._build_bm25()
@@ -144,10 +154,10 @@ class HybridRetriever:
         norms[norms == 0] = 1.0
         self.tfidf_matrix = matrix / norms
 
-        # Upgrade to Gemini dense embeddings when a key is available.
+        # Upgrade to Gemini dense embeddings when allowed and a key is available.
         self.remote_vectors = None
         self.vector_backend = "local-tfidf"
-        if self.llm and self.llm.has_remote_embeddings:
+        if self.embedding_mode != "local-tfidf" and self.llm and self.llm.has_remote_embeddings:
             try:
                 vecs = self.llm.embed_texts([c.text for c in self.chunks])
                 if len(vecs) == len(self.chunks):

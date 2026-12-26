@@ -17,7 +17,7 @@ logger.setLevel(logging.INFO)
 
 
 class LLMRequestError(RuntimeError):
-    """Raised when a hosted LLM API call fails with actionable diagnostic info."""
+    """Raised when a hosted or local LLM API call fails with actionable info."""
 
     def __init__(self, provider: str, model: str, detail: str, status_code: int | None = None):
         self.provider = provider
@@ -29,10 +29,7 @@ class LLMRequestError(RuntimeError):
 
 class LLMClient:
     """
-    Simple LLM wrapper that automatically picks the best available mode:
-    1. Explicit LLM_PROVIDER=groq or LLM_PROVIDER=gemini (if matching key is set)
-    2. Auto: Gemini if GEMINI_API_KEY is set, otherwise Groq if GROQ_API_KEY is set
-    3. Offline mode (no key needed, uses deterministic fallbacks)
+    Simple LLM wrapper supporting Gemini, Groq, OpenAI, Ollama, and Offline fallback.
     """
 
     CONNECT_TIMEOUT = 5
@@ -47,33 +44,55 @@ class LLMClient:
         self.groq_key = os.getenv("GROQ_API_KEY", "").strip()
         self.groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 
+        self.openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+        self.openai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+
+        self.ollama_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
+        self.ollama_model = os.getenv("OLLAMA_MODEL", "llama3.2").strip()
+        self.ollama_enabled = bool(os.getenv("OLLAMA_BASE_URL", "").strip())
+
         self.requested_provider = os.getenv("LLM_PROVIDER", "auto").strip().lower()
-        if self.requested_provider == "groq" and self.groq_key:
-            self.provider = "groq"
-        elif self.requested_provider == "gemini" and self.gemini_key:
-            self.provider = "gemini"
-        elif self.gemini_key:
-            self.provider = "gemini"
-        elif self.groq_key:
-            self.provider = "groq"
-        else:
-            self.provider = "offline"
+        self.provider = self._resolve_provider(self.requested_provider)
 
         self.connect_timeout = float(os.getenv("LLM_CONNECT_TIMEOUT", str(self.CONNECT_TIMEOUT)))
         self.read_timeout = float(os.getenv("LLM_READ_TIMEOUT", str(self.READ_TIMEOUT)))
         logger.info(
-            "Initialized LLMClient provider=%s requested=%s gemini_key=%s groq_key=%s timeout=(%s, %s)",
+            "Initialized LLMClient provider=%s requested=%s gemini=%s groq=%s openai=%s ollama=%s",
             self.provider,
             self.requested_provider,
             bool(self.gemini_key),
             bool(self.groq_key),
-            self.connect_timeout,
-            self.read_timeout,
+            bool(self.openai_key),
+            self.ollama_enabled,
         )
+
+    def _resolve_provider(self, requested: str | None) -> str:
+        req = (requested or "auto").strip().lower()
+        if req == "groq" and self.groq_key:
+            return "groq"
+        if req == "gemini" and self.gemini_key:
+            return "gemini"
+        if req == "openai" and self.openai_key:
+            return "openai"
+        if req == "ollama":
+            return "ollama"
+        if req == "offline":
+            return "offline"
+        if self.gemini_key:
+            return "gemini"
+        if self.groq_key:
+            return "groq"
+        if self.openai_key:
+            return "openai"
+        return "offline"
 
     @property
     def is_live(self) -> bool:
-        return self.provider in ("gemini", "groq")
+        return self.provider in ("gemini", "groq", "openai", "ollama")
+
+    def is_provider_ready(self, provider: str | None) -> bool:
+        p = self._resolve_provider(provider)
+        return p in ("gemini", "groq", "openai", "ollama")
 
     @property
     def has_remote_embeddings(self) -> bool:
@@ -82,29 +101,58 @@ class LLMClient:
     def _timeout(self) -> tuple[float, float]:
         return (self.connect_timeout, self.read_timeout)
 
-    def ask(self, prompt: str, system: str = "You are a helpful, precise AI assistant.", temperature: float = 0.2) -> str:
-        """Send a prompt to the active LLM provider and return plain text."""
-        if self.provider == "gemini":
+    def ask(
+        self,
+        prompt: str,
+        system: str = "You are a helpful, precise AI assistant.",
+        temperature: float = 0.2,
+        provider_override: str | None = None,
+        model_override: str | None = None,
+        max_tokens: int = 512,
+        ollama_url: str | None = None,
+    ) -> str:
+        """Send a prompt to the active (or overridden) LLM provider and return plain text."""
+        chosen = self._resolve_provider(provider_override) if provider_override and provider_override != "auto" else self.provider
+        allow_fallback = (provider_override in (None, "", "auto")) and self.requested_provider == "auto"
+
+        if chosen == "gemini":
             try:
-                return self._call_gemini(prompt, system, temperature)
-            except Exception as primary_err:
-                if self.requested_provider == "auto" and self.groq_key:
-                    logger.warning("Gemini failed in auto mode (%s: %s); falling back to Groq.", type(primary_err).__name__, primary_err)
-                    return self._call_groq(prompt, system, temperature)
+                return self._call_gemini(prompt, system, temperature, model_override or self.gemini_model, max_tokens)
+            except Exception as err:
+                if allow_fallback and self.groq_key:
+                    logger.warning("Gemini failed in auto mode (%s); falling back to Groq.", err)
+                    return self._call_groq(prompt, system, temperature, self.groq_model, max_tokens)
                 raise
-        if self.provider == "groq":
+        if chosen == "groq":
             try:
-                return self._call_groq(prompt, system, temperature)
-            except Exception as primary_err:
-                if self.requested_provider == "auto" and self.gemini_key:
-                    logger.warning("Groq failed in auto mode (%s: %s); falling back to Gemini.", type(primary_err).__name__, primary_err)
-                    return self._call_gemini(prompt, system, temperature)
+                return self._call_groq(prompt, system, temperature, model_override or self.groq_model, max_tokens)
+            except Exception as err:
+                if allow_fallback and self.gemini_key:
+                    logger.warning("Groq failed in auto mode (%s); falling back to Gemini.", err)
+                    return self._call_gemini(prompt, system, temperature, self.gemini_model, max_tokens)
                 raise
+        if chosen == "openai":
+            return self._call_openai(prompt, system, temperature, model_override or self.openai_model, max_tokens)
+        if chosen == "ollama":
+            return self._call_ollama(prompt, system, temperature, model_override or self.ollama_model, ollama_url or self.ollama_url)
         raise RuntimeError("No API key configured (running in offline mode).")
 
-    def ask_json(self, prompt: str, system: str = "Return ONLY valid JSON.", temperature: float = 0.0) -> dict:
+    def ask_json(
+        self,
+        prompt: str,
+        system: str = "Return ONLY valid JSON.",
+        temperature: float = 0.0,
+        provider_override: str | None = None,
+        model_override: str | None = None,
+    ) -> dict:
         """Ask the LLM for JSON and parse it safely even if wrapped in code fences."""
-        raw = self.ask(prompt, system=system + " Respond with valid JSON only.", temperature=temperature)
+        raw = self.ask(
+            prompt,
+            system=system + " Respond with valid JSON only.",
+            temperature=temperature,
+            provider_override=provider_override,
+            model_override=model_override,
+        )
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE | re.MULTILINE)
         match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
         if not match:
@@ -152,40 +200,29 @@ class LLMClient:
             pass
         return f"HTTP {response.status_code}: {body[:300]}"
 
-    def _call_gemini(self, prompt: str, system: str, temperature: float) -> str:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent?key={self.gemini_key}"
-        headers = {
-            "Content-Type": "application/json",
-            "Connection": "close",
-        }
+    def _call_gemini(self, prompt: str, system: str, temperature: float, model: str, max_tokens: int) -> str:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.gemini_key}"
+        headers = {"Content-Type": "application/json", "Connection": "close"}
         payload = {
             "system_instruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": temperature,
-                "maxOutputTokens": 512,
-            },
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
         }
         t0 = time.monotonic()
-        logger.info("Calling Gemini generateContent model=%s timeout=%s", self.gemini_model, self._timeout())
+        logger.info("Calling Gemini model=%s timeout=%s", model, self._timeout())
         try:
             response = requests.post(url, headers=headers, json=payload, timeout=self._timeout())
         except Exception as exc:
             elapsed_ms = int((time.monotonic() - t0) * 1000)
             logger.exception("Gemini request exception elapsed_ms=%d %s: %s", elapsed_ms, type(exc).__name__, exc)
-            raise LLMRequestError("gemini", self.gemini_model, f"{type(exc).__name__}: {exc}") from exc
+            raise LLMRequestError("gemini", model, f"{type(exc).__name__}: {exc}") from exc
 
-        elapsed_ms = int((time.monotonic() - t0) * 1000)
-        logger.info("Gemini response status=%s elapsed_ms=%d", response.status_code, elapsed_ms)
+        logger.info("Gemini response status=%s elapsed_ms=%d", response.status_code, int((time.monotonic() - t0) * 1000))
         if response.status_code >= 400:
-            detail = self._extract_error(response)
-            logger.error("Gemini error model=%s %s", self.gemini_model, detail)
-            raise LLMRequestError("gemini", self.gemini_model, detail, response.status_code)
+            raise LLMRequestError("gemini", model, self._extract_error(response), response.status_code)
+        return response.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
 
-        data = response.json()
-        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-
-    def _call_groq(self, prompt: str, system: str, temperature: float) -> str:
+    def _call_groq(self, prompt: str, system: str, temperature: float, model: str, max_tokens: int) -> str:
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.groq_key}",
@@ -194,29 +231,72 @@ class LLMClient:
             "User-Agent": "PokeAI/1.0",
         }
         payload = {
-            "model": self.groq_model,
+            "model": model,
             "temperature": temperature,
-            "max_tokens": 512,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
+            "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         }
         t0 = time.monotonic()
-        logger.info("Calling Groq chat/completions model=%s timeout=%s", self.groq_model, self._timeout())
+        logger.info("Calling Groq model=%s timeout=%s", model, self._timeout())
         try:
             response = requests.post(url, headers=headers, json=payload, timeout=self._timeout())
         except Exception as exc:
             elapsed_ms = int((time.monotonic() - t0) * 1000)
             logger.exception("Groq request exception elapsed_ms=%d %s: %s", elapsed_ms, type(exc).__name__, exc)
-            raise LLMRequestError("groq", self.groq_model, f"{type(exc).__name__}: {exc}") from exc
+            raise LLMRequestError("groq", model, f"{type(exc).__name__}: {exc}") from exc
 
-        elapsed_ms = int((time.monotonic() - t0) * 1000)
-        logger.info("Groq response status=%s elapsed_ms=%d", response.status_code, elapsed_ms)
+        logger.info("Groq response status=%s elapsed_ms=%d", response.status_code, int((time.monotonic() - t0) * 1000))
         if response.status_code >= 400:
-            detail = self._extract_error(response)
-            logger.error("Groq error model=%s %s", self.groq_model, detail)
-            raise LLMRequestError("groq", self.groq_model, detail, response.status_code)
+            raise LLMRequestError("groq", model, self._extract_error(response), response.status_code)
+        return response.json()["choices"][0]["message"]["content"].strip()
 
-        data = response.json()
-        return data["choices"][0]["message"]["content"].strip()
+    def _call_openai(self, prompt: str, system: str, temperature: float, model: str, max_tokens: int) -> str:
+        if not self.openai_key:
+            raise LLMRequestError("openai", model, "OPENAI_API_KEY is not configured on the server.")
+        url = "https://api.openai.com/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.openai_key}",
+            "Content-Type": "application/json",
+            "Connection": "close",
+        }
+        payload = {
+            "model": model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        }
+        t0 = time.monotonic()
+        logger.info("Calling OpenAI model=%s timeout=%s", model, self._timeout())
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=self._timeout())
+        except Exception as exc:
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            logger.exception("OpenAI request exception elapsed_ms=%d %s: %s", elapsed_ms, type(exc).__name__, exc)
+            raise LLMRequestError("openai", model, f"{type(exc).__name__}: {exc}") from exc
+
+        logger.info("OpenAI response status=%s elapsed_ms=%d", response.status_code, int((time.monotonic() - t0) * 1000))
+        if response.status_code >= 400:
+            raise LLMRequestError("openai", model, self._extract_error(response), response.status_code)
+        return response.json()["choices"][0]["message"]["content"].strip()
+
+    def _call_ollama(self, prompt: str, system: str, temperature: float, model: str, base_url: str) -> str:
+        url = f"{base_url.rstrip('/')}/api/chat"
+        payload = {
+            "model": model,
+            "stream": False,
+            "options": {"temperature": temperature},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        }
+        t0 = time.monotonic()
+        logger.info("Calling Ollama url=%s model=%s", url, model)
+        try:
+            response = requests.post(url, json=payload, timeout=self._timeout())
+        except Exception as exc:
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            logger.exception("Ollama request exception elapsed_ms=%d %s: %s", elapsed_ms, type(exc).__name__, exc)
+            raise LLMRequestError("ollama", model, f"{type(exc).__name__}: {exc}") from exc
+
+        logger.info("Ollama response status=%s elapsed_ms=%d", response.status_code, int((time.monotonic() - t0) * 1000))
+        if response.status_code >= 400:
+            raise LLMRequestError("ollama", model, self._extract_error(response), response.status_code)
+        return response.json()["message"]["content"].strip()

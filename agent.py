@@ -144,7 +144,8 @@ class AgenticRAG:
     # ------------------------------------------------------------------
     # Step 5: Grounded Answer Generator
     # ------------------------------------------------------------------
-    def generate_answer(self, question: str, evidence: list[dict], strict: bool = False) -> str:
+    def generate_answer(self, question: str, evidence: list[dict], strict: bool = False, runtime_config: dict | None = None) -> str:
+        cfg = runtime_config or {}
         if not evidence:
             return "I couldn't find enough relevant information in the indexed documents to answer that accurately. Try uploading the relevant file or rephrasing your question."
 
@@ -152,7 +153,10 @@ class AgenticRAG:
             f"[{c['id']}]\n{c['text']}" for c in evidence
         )
 
-        if self.llm.is_live:
+        provider = cfg.get("provider")
+        model = cfg.get("model")
+        ollama_url = cfg.get("ollama_url")
+        if self.llm.is_live or (provider and provider not in ("auto", "offline") and self.llm.is_provider_ready(provider)):
             strict_note = (
                 "STRICT MODE: Remove ANY statement not explicitly stated in the context."
                 if strict
@@ -166,7 +170,16 @@ class AgenticRAG:
                 "Include inline citations like [filename#c1] after key facts. "
                 "If the context does not contain the answer, say so clearly."
             )
-            return self.llm.ask(prompt, system="You are a careful, grounded RAG assistant.", temperature=0.1)
+            system_prompt = cfg.get("system") or "You are a careful, grounded RAG assistant."
+            temperature = float(cfg.get("temperature", 0.1))
+            return self.llm.ask(
+                prompt,
+                system=system_prompt,
+                temperature=temperature,
+                provider_override=provider,
+                model_override=model,
+                ollama_url=ollama_url,
+            )
 
         # Offline extractive synthesis: pick the best matching sentences with citations.
         q_tokens = set(tokenize(question))
@@ -246,11 +259,21 @@ class AgenticRAG:
     # ------------------------------------------------------------------
     # Full Agentic Loop
     # ------------------------------------------------------------------
-    def ask(self, question: str, top_k: int = 4) -> dict:
+    def ask(self, question: str, top_k: int = 4, runtime_config: dict | None = None) -> dict:
+        cfg = runtime_config or {}
+        max_retries = max(0, min(int(cfg.get("max_retries", self.max_retries)), 4))
+        allow_decompose = bool(cfg.get("allow_decompose", True))
+        allow_rewrite = bool(cfg.get("allow_rewrite", True))
+        allow_critic = bool(cfg.get("allow_critic", True))
+        allow_retrieve = bool(cfg.get("allow_retrieve", True))
         trace: list[dict] = []
 
         # 1. Route & Plan
         plan = self.route_query(question)
+        if not allow_decompose and plan["route"] == "decompose":
+            plan = {"route": "retrieve", "sub_queries": [question], "reason": "Decomposition disabled by Agent Permissions."}
+        if not allow_retrieve and plan["route"] != "direct":
+            plan = {"route": "direct", "sub_queries": [], "reason": "Document retrieval disabled by Agent Permissions."}
         trace.append({
             "step": "Router",
             "status": plan["route"],
@@ -259,8 +282,16 @@ class AgenticRAG:
         })
 
         if plan["route"] == "direct":
-            if self.llm.is_live:
-                answer = self.llm.ask(question, system="You are a friendly assistant for an Agentic RAG demo.")
+            provider = cfg.get("provider")
+            if self.llm.is_live or (provider and provider not in ("auto", "offline") and self.llm.is_provider_ready(provider)):
+                answer = self.llm.ask(
+                    question,
+                    system=cfg.get("system") or "You are a friendly assistant for an Agentic RAG demo.",
+                    temperature=float(cfg.get("temperature", 0.3)),
+                    provider_override=provider,
+                    model_override=cfg.get("model"),
+                    ollama_url=cfg.get("ollama_url"),
+                )
             else:
                 answer = "Hello! Ask me anything about your indexed documents (e.g., remote work policy, onboarding releases, or how Agentic RAG works)."
             trace.append({"step": "Generate", "status": "direct", "detail": "Answered directly without searching docs."})
@@ -280,8 +311,9 @@ class AgenticRAG:
         previous_queries = list(active_queries)
         graded_relevant: list[dict] = []
         retries = 0
+        allowed_attempts = (max_retries + 1) if allow_rewrite else 1
 
-        for attempt in range(self.max_retries + 1):
+        for attempt in range(allowed_attempts):
             # Retrieve across all active queries (supports multi-query decomposition)
             candidates_by_id: dict[str, dict] = {}
             for q in active_queries:
@@ -322,7 +354,7 @@ class AgenticRAG:
                 graded_relevant = relevant
                 break
 
-            if attempt < self.max_retries:
+            if allow_rewrite and attempt < max_retries:
                 retries += 1
                 new_query = self.rewrite_query(question, previous_queries, retries)
                 previous_queries.append(new_query)
@@ -334,7 +366,7 @@ class AgenticRAG:
                 })
 
         # 5. Generate Grounded Answer
-        answer = self.generate_answer(question, graded_relevant, strict=False)
+        answer = self.generate_answer(question, graded_relevant, strict=False, runtime_config=cfg)
         trace.append({
             "step": "Generate",
             "status": "drafted",
@@ -342,22 +374,30 @@ class AgenticRAG:
         })
 
         # 6. Verify Groundedness (Self-RAG loop)
-        check = self.verify_groundedness(question, answer, graded_relevant)
-        verified = check["supported"]
-        trace.append({
-            "step": "Verify (Self-RAG)",
-            "status": "supported" if verified else "regenerating",
-            "detail": check["feedback"],
-        })
-
-        if not verified and graded_relevant:
-            answer = self.generate_answer(question, graded_relevant, strict=True)
-            recheck = self.verify_groundedness(question, answer, graded_relevant)
-            verified = recheck["supported"]
+        if allow_critic:
+            check = self.verify_groundedness(question, answer, graded_relevant)
+            verified = check["supported"]
             trace.append({
-                "step": "Verify Retry",
-                "status": "supported" if verified else "caution",
-                "detail": recheck["feedback"],
+                "step": "Verify (Self-RAG)",
+                "status": "supported" if verified else "regenerating",
+                "detail": check["feedback"],
+            })
+
+            if not verified and graded_relevant:
+                answer = self.generate_answer(question, graded_relevant, strict=True, runtime_config=cfg)
+                recheck = self.verify_groundedness(question, answer, graded_relevant)
+                verified = recheck["supported"]
+                trace.append({
+                    "step": "Verify Retry",
+                    "status": "supported" if verified else "caution",
+                    "detail": recheck["feedback"],
+                })
+        else:
+            verified = True
+            trace.append({
+                "step": "Verify (Self-RAG)",
+                "status": "skipped",
+                "detail": "Critic disabled by Agent Permissions.",
             })
 
         citations = [
