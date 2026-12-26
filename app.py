@@ -13,12 +13,13 @@ from retriever import HybridRetriever
 load_dotenv()
 
 BASE_DIR = Path(__file__).parent
-DATA_DIR = Path(os.getenv("POKEAI_DATA_DIR", str(BASE_DIR)))
+DEFAULT_DATA_DIR = "/tmp/pokeai" if os.getenv("VERCEL") else str(BASE_DIR)
+DATA_DIR = Path(os.getenv("POKEAI_DATA_DIR", DEFAULT_DATA_DIR))
 DOCS_DIR = DATA_DIR / "sample_docs"
 LIBRARY_PATH = DATA_DIR / "library.json"
 DEFAULT_COLLECTION = "General"
 ALLOWED_EXTENSIONS = {".txt", ".md", ".pdf"}
-DOCS_DIR.mkdir(exist_ok=True)
+DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def now_iso():
@@ -158,8 +159,16 @@ def mew_chat():
                 system="You are Mew, a warm, concise voice-first assistant. Speak naturally, keep most replies to a few clear sentences, and ask a brief follow-up when useful. Do not claim to have read documents unless the user says so.",
                 temperature=0.55,
             )
-        except Exception:
-            return jsonify({"error": "Mew could not reach the chat model. Check the provider settings and try again."}), 502
+        except Exception as exc:
+            err_type = type(exc).__name__
+            err_msg = str(exc)
+            print(f"[ERROR] /api/mew provider={llm.provider} {err_type}: {err_msg}", flush=True)
+            return jsonify({
+                "error": f"Mew could not reach the chat model ({llm.provider}): {err_type}: {err_msg}",
+                "provider": llm.provider,
+                "error_type": err_type,
+                "detail": err_msg,
+            }), 502
         return jsonify({"assistant": "Mew", "answer": answer, "mode": llm.provider, "citations": [], "trace": []})
 
     lowered = message.lower().strip(" .!?\t\n")
